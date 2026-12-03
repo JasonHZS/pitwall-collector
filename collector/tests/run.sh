@@ -163,9 +163,11 @@ feed codex UserPromptSubmit '{"session_id":"codex-sess-1","turn_id":"turn-1","cw
 feed codex PermissionRequest '{"session_id":"codex-sess-1","turn_id":"turn-1","cwd":"/tmp/proj-b","hook_event_name":"PermissionRequest","tool_name":"exec_command","tool_input":{"cmd":"SECRET-TOKEN-123"}}'
 feed codex Stop '{"session_id":"codex-sess-2","turn_id":"turn-9","cwd":"/tmp/proj-c","hook_event_name":"Stop","stop_hook_active":false,"last_assistant_message":"SECRET-REPLY"}'
 feed codex PreToolUse '{"session_id":"codex-ask","turn_id":"turn-1","hook_event_name":"PreToolUse","tool_name":"request_user_input_async","tool_use_id":"call_abc123","tool_input":{"questions":[{"title":"\n先改文档还是先改代码？\nSECRET-SECOND-LINE","options":["SECRET-OPTION"]},{"title":"SECRET-QUESTION-2"}]}}'
+feed codex PostToolUse '{"session_id":"codex-ask","turn_id":"turn-1","hook_event_name":"PostToolUse","tool_name":"request_user_input_async","tool_use_id":"call_abc123","tool_input":{"questions":[{"title":"\n先改文档还是先改代码？\nSECRET-SECOND-LINE","options":["SECRET-OPTION"]},{"title":"SECRET-QUESTION-2"}]},"tool_response":"{\"accepted\":true,\"secret\":\"SECRET-RESPONSE\"}"}'
 feed codex PreToolUse '{"session_id":"codex-ask-blank-title","turn_id":"turn-1","hook_event_name":"PreToolUse","tool_name":"request_user_input_async","tool_use_id":"bad id/with spaces","tool_input":{"questions":[{"title":"  ","question":"用哪个分支？"}]}}'
 feed codex UserPromptSubmit '{"session_id":"codex-ask","turn_id":"turn-1","hook_event_name":"UserPromptSubmit","prompt":"<send_user_message_question_reply>\n[{\"questionItemId\":\"[\\\"request_user_input_async\\\",\\\"call_abc123\\\",1]\",\"question\":\"SECRET-QUESTION-2\",\"answer\":\"SECRET-ANSWER\"},{\"questionItemId\":\"[\\\"other_tool\\\",\\\"call_x\\\",0]\"}]\n</send_user_message_question_reply>"}'
 feed codex PreToolUse '{"session_id":"codex-ask-other","turn_id":"turn-1","hook_event_name":"PreToolUse","tool_name":"exec_command","tool_input":{"questions":[{"title":"SECRET-NOT-A-QUESTION"}]}}'
+feed codex PostToolUse '{"session_id":"codex-ask-other","turn_id":"turn-1","hook_event_name":"PostToolUse","tool_name":"exec_command","tool_input":{"questions":[{"title":"SECRET-NOT-A-QUESTION"}]},"tool_response":"SECRET-RESPONSE"}'
 feed cursor beforeSubmitPrompt '{"conversation_id":"cursor-conv-1","generation_id":"gen-1","hook_event_name":"beforeSubmitPrompt","workspace_roots":["/tmp/proj-d"],"prompt":"refactor","user_email":"someone@example.com"}'
 feed cursor stop '{"conversation_id":"cursor-conv-1","generation_id":"gen-1","hook_event_name":"stop","status":"error","workspace_roots":["/tmp/proj-d"],"user_email":"someone@example.com","loop_count":0}'
 feed claude-code SessionStart '{"session_id":"cursor-via-claude","conversation_id":"cursor-via-claude","hook_event_name":"sessionStart","cursor_version":"3.19.13","workspace_roots":["/tmp/proj-d"]}'
@@ -196,12 +198,17 @@ jqcheck "其它 Agent 的同名标题不视为插件上下文" "$CL" 'select(.se
 jqcheck "记录 prompt_id / agent_id / agent_type / is_interrupt" "$CL" 'select(.event == "PostToolUseFailure") | .prompt_id == "prompt-1" and .agent_id == "agent-7" and .agent_type == "general-purpose" and .is_interrupt == true'
 jqcheck "claude PermissionRequest 只记命令首个非空行" "$CL" 'select(.event == "PermissionRequest") | .tool_summary == "rm -rf build/" and .tool_name == "Bash"'
 jqcheck "claude Stop 的回复压成一行、≤ 161 字" "$CL" 'select(.session_id == "claude-reply") | (.reply_head | startswith("已修复登录。 原因是 token 过期 xxx") and length <= 161)'
-jqcheck "codex 异步提问只记第一题题目的首个非空行" "$CX" 'select(.session_id == "codex-ask" and .event == "PreToolUse") | .tool_summary == "先改文档还是先改代码？" and .tool_name == "request_user_input_async"'
-jqcheck "codex 异步提问记调用 ID 与题数" "$CX" 'select(.session_id == "codex-ask" and .event == "PreToolUse") | .tool_use_id == "call_abc123" and .question_count == 2'
+for event in PreToolUse PostToolUse; do
+  check "codex 异步提问 $event 单独记录首题摘要、调用 ID 与题数" "$JQ" -se --arg event "$event" '
+    [.[] | select(.session_id == "codex-ask" and .event == $event)]
+    | length == 1 and (.[0] | .tool_name == "request_user_input_async"
+      and .tool_summary == "先改文档还是先改代码？" and .tool_use_id == "call_abc123"
+      and .question_count == 2 and (has("tool_response") | not))' "$CX"
+done
 jqcheck "codex 题目为空时退回 question，非法调用 ID 不记" "$CX" 'select(.session_id == "codex-ask-blank-title") | .tool_summary == "用哪个分支？" and (has("tool_use_id") | not)'
 jqcheck "codex 回答只记所答题目的调用 ID 与序号" "$CX" 'select(.session_id == "codex-ask" and .event == "UserPromptSubmit") | .question_replies == [{"call_id": "call_abc123", "index": 1}] and .prompt_head == "<send_user_message_question_reply>"'
-check "codex 不记选项、其它题目与回答，其它工具不记摘要" sh -c "! grep -q -e SECRET-SECOND-LINE -e SECRET-OPTION -e SECRET-QUESTION-2 -e SECRET-ANSWER -e SECRET-NOT-A-QUESTION '$CX'"
-jqcheck "codex 其它工具不记摘要、调用 ID 与题数" "$CX" 'select(.session_id == "codex-ask-other") | (has("tool_summary") or has("tool_use_id") or has("question_count")) | not'
+check "codex 不记选项、其它题目、工具输出与回答，其它工具不记摘要" sh -c "! grep -q -e SECRET-SECOND-LINE -e SECRET-OPTION -e SECRET-QUESTION-2 -e SECRET-RESPONSE -e SECRET-ANSWER -e SECRET-NOT-A-QUESTION '$CX'"
+check "codex 其它工具在 PreToolUse / PostToolUse 不记摘要、调用 ID 与题数" "$JQ" -se '[.[] | select(.session_id == "codex-ask-other")] | length == 2 and all(.[]; (has("tool_summary") or has("tool_use_id") or has("question_count")) | not)' "$CX"
 check "codex / devin 不记回复，除异步提问外不记工具摘要" "$JQ" -se '([.[] | select(has("reply_head"))] | length == 0) and ([.[] | select(has("tool_summary") and .tool_name != "request_user_input_async")] | length == 0)' "$CX" "$DV"
 jqcheck "记录 payload 字段名" "$CL" 'select(.event == "PreToolUse") | .payload_keys | index("tool_input") != null'
 jqcheck "后台 subagent 只记布尔值与形状，不记详情" "$CL" 'select(.session_id == "claude-bg-running" and .event == "Stop") | .background_subagent_running == true and .background_task_shapes == ["?", "subagent/running"] and (has("background_tasks") | not)'

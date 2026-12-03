@@ -30,6 +30,51 @@ window.__ModuleLoader__.load({
       };
       const selectionReadable = row => object(row?.retainedBy)
         && (row.retainedBy.mainView === undefined || (Number.isFinite(row.retainedBy.mainView) && row.retainedBy.mainView >= 0));
+      // Chrome exposes the root's class list to macOS Accessibility. Publish only the
+      // visible main session ID, independently of titles and navigation polling.
+      const pinMarker = () => {
+        const root = document.getElementById('root');
+        const stores = [ctx.sessions?.list, ctx.workspaces?.list, ctx.layout?.panelInfo];
+        if (!root || stores.some(store => typeof store?.subscribe !== 'function')) return;
+        // Fullscreen right panels are independent of the central panel selection.
+        const coversChat = () => root.querySelector('[data-sidebar-right-panel="fullscreen"][data-sidebar-right-open]:not([hidden], [hidden] *)') !== null;
+        let sidebarCoversChat = coversChat();
+        let marker;
+        const update = () => {
+          const current = state();
+          let next;
+          if (current?.ready && current.panel.activePanelId === null && !sidebarCoversChat) {
+            const visible = Object.entries(current.catalog.byId).filter(([, row]) => (row?.retainedBy?.mainView ?? 0) > 0);
+            if (visible.length === 1) {
+              const [[id, row]] = visible;
+              if (selectionReadable(row) && row.blank === false && !current.workspaces.archivedSessionIds.includes(id)
+                  && /^[a-zA-Z0-9_-]{1,128}$/.test(id)) next = `pitwall-dsh-main-session-${id}`;
+            }
+          }
+          if (marker === next) return;
+          if (marker) root.classList.remove(marker);
+          if (next) root.classList.add(next);
+          marker = next;
+        };
+        const unsubscribe = stores.map(store => store.subscribe(update));
+        const observer = new MutationObserver(() => {
+          const covered = coversChat();
+          if (covered === sidebarCoversChat) return;
+          sidebarCoversChat = covered;
+          update();
+        });
+        observer.observe(root, {
+          subtree: true, childList: true, attributes: true,
+          attributeFilter: ['data-sidebar-right-panel', 'data-sidebar-right-open', 'hidden'],
+        });
+        update();
+        return () => {
+          observer.disconnect();
+          for (const dispose of unsubscribe) dispose();
+          if (marker) root.classList.remove(marker);
+        };
+      };
+      if (typeof document !== 'undefined') ctx.effect(pinMarker, 'Pitwall: focused desktop session');
       const call = async (body, signal = lifetime.signal, compatible = true) => {
         const response = await fetch(body ? `${endpoint}/result` : endpoint, {
           method: body ? 'POST' : 'GET', cache: 'no-store',

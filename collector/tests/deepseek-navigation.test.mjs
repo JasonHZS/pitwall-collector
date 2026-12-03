@@ -209,6 +209,79 @@ test('a browser client does not listen or follow desktop navigation', async t =>
   assert.deepEqual(b.navigated, []);
 });
 
+test('the desktop renderer marks only its visible nonblank main session for pinning', () => {
+  const effects = [];
+  const listeners = new Set();
+  const classes = new Set();
+  const row = (mainView, blank = false) => ({ retainedBy: { mainView }, blank });
+  const catalog = { phase: 'ready', byId: { 'session-A': row(1), 'session-B': row(0), draft: row(0, true) } };
+  const workspaces = { phase: 'ready', archivedSessionIds: [] };
+  const panel = { activePanelId: null };
+  let fullscreenSidebar = false;
+  let notifyLayout;
+  const root = {
+    classList: { add: key => classes.add(key), remove: key => classes.delete(key) },
+    querySelector(selector) {
+      assert.equal(selector, '[data-sidebar-right-panel="fullscreen"][data-sidebar-right-open]:not([hidden], [hidden] *)');
+      return fullscreenSidebar ? {} : null;
+    },
+  };
+  class MutationObserver {
+    constructor(notify) { this.notify = notify; }
+    observe(element, options) {
+      assert.equal(element, root);
+      assert.equal(options.subtree, true);
+      assert.equal(options.childList, true);
+      assert.equal(options.attributes, true);
+      assert.deepEqual([...options.attributeFilter], ['data-sidebar-right-panel', 'data-sidebar-right-open', 'hidden']);
+      notifyLayout = this.notify;
+    }
+    disconnect() { notifyLayout = undefined; }
+  }
+  const store = snapshot => ({
+    getSnapshot: () => snapshot,
+    subscribe(listener) {
+      const change = () => listener();
+      listeners.add(change);
+      return () => listeners.delete(change);
+    },
+  });
+  let plugin;
+  const window = { location: { protocol: 'dsh-app:', hostname: 'app' },
+    __ModuleLoader__: { load(value) { plugin = value.factory(); } } };
+  window.top = window;
+  vm.runInNewContext(readFileSync(join(source, 'client.js'), 'utf8'), {
+    window, AbortController, MutationObserver,
+    document: { getElementById: () => root },
+  });
+  plugin.apply({
+    effect: (run, name) => { if (name === 'Pitwall: focused desktop session') effects.push(run()); },
+    uiWorkspace: { openSession() {} },
+    sessions: { list: store(catalog), retain() {} },
+    workspaces: { list: store(workspaces) },
+    layout: { panelInfo: store(panel) },
+  });
+  const publish = () => { for (const listener of listeners) listener(); };
+  const expectMarker = id => assert.deepEqual([...classes], id ? [`pitwall-dsh-main-session-${id}`] : []);
+  expectMarker('session-A');
+  fullscreenSidebar = true; notifyLayout?.(); expectMarker();
+  publish(); expectMarker();
+  fullscreenSidebar = false; notifyLayout?.(); expectMarker('session-A');
+  catalog.byId['session-B'] = row(1); publish(); expectMarker();
+  catalog.byId['session-A'] = row(0); publish(); expectMarker('session-B');
+  panel.activePanelId = 'settings'; publish(); expectMarker();
+  panel.activePanelId = null; publish(); expectMarker('session-B');
+  workspaces.archivedSessionIds = ['session-B']; publish(); expectMarker();
+  catalog.byId['session-B'] = row(0);
+  catalog.byId.draft = row(1, true); publish(); expectMarker();
+  catalog.byId.draft = row(0);
+  catalog.byId['session-A'] = row(1); publish(); expectMarker('session-A');
+  effects[0]();
+  expectMarker();
+  assert.equal(listeners.size, 0);
+  assert.equal(notifyLayout, undefined);
+});
+
 test('host rejects unmatched replies and oversized bodies without persisting them', async t => {
   const b = bridge(t, { browser: true });
   b.request('request-one');

@@ -53,9 +53,10 @@ fi
 # （type/status 去重、最多 8 个、非法取值记为 ?），不保存任务描述、命令等详情。
 # 例外（用来告诉用户「在等什么」「结果如何」）：Claude Code 的 PermissionRequest 记 tool_summary
 # （命令 / 文件路径 / URL 的首个非空行，前 120 字），Stop 记 reply_head（最后一条回复压成一行的前 160 字）；
-# Codex Desktop 的异步提问（request_user_input_async 的 PreToolUse）记 tool_summary（第一题题目的首个非空行，前 120 字），
-# 另记 tool_use_id 与题数 question_count；回答（<send_user_message_question_reply> 开头的 UserPromptSubmit）
-# 只记 question_replies：所答题目的调用 ID 与序号，不记题目与回答。
+# Codex Desktop 的异步提问（request_user_input_async 的 PreToolUse 与 PostToolUse）记 tool_summary
+# （第一题题目的首个非空行，前 120 字），另记 tool_use_id 与题数 question_count（保留 PreToolUse 记录以兼容旧版 App）；
+# 回答（<send_user_message_question_reply> 开头的 UserPromptSubmit）只记 question_replies：
+# 所答题目的调用 ID 与序号，不记题目与回答。
 FILTER='
 def cut($n): if type == "string" and length > $n then .[0:$n] + "…" else . end;
 def text: if type == "string" or type == "null" then . else tojson end;
@@ -92,7 +93,7 @@ elif $agent == "claude-code" and $devin_project_dir != "" and (has("transcript_p
 | (($event | blank) // $p.hook_event_name) as $ev
 | ($p.background_tasks | if type == "array" then . else null end) as $bg
 | ($p.prompt | prompt_parts) as $prompt
-| def ask_payload: $agent == "codex" and $ev == "PreToolUse" and $p.tool_name == "request_user_input_async";
+| def ask_payload: $agent == "codex" and ($ev == "PreToolUse" or $ev == "PostToolUse") and $p.tool_name == "request_user_input_async";
   # 回答以 PreToolUse deny 原因交回 Qoder，后置失败 / 拒绝事件可能再次携带答案。
   # 这些事件只需调用标识即可解除等待，不把它们的自由文本写入持久 spool。
   def qoder_question_result: $agent == "qoder-cn" and $p.tool_name == "AskUserQuestion"
