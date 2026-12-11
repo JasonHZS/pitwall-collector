@@ -1,6 +1,6 @@
 # Pitwall
 
-Supervise the coding agents you already run, from the Mac menu bar. Pitwall is a local board for Codex, Claude Code, Cursor, Pi, OpenCode, Devin, Kimi Code, DeepSeek Harness, Qoder CN, ZCode and Antigravity: see which sessions finished, failed, or need you, and jump back when it can tell which session that is. Cursor has no reliable waiting signal. No account, and what it collects stays on your Mac.
+Monitor the coding agents you already run from Pitwall’s quick panel on your Mac. Pitwall is a local board for Codex, Claude Code, Cursor, Pi, OpenCode, Devin, Kimi Code, DeepSeek Harness, Qoder CN, ZCode and Antigravity: see which sessions finished, failed, or need you, and jump back when it can tell which session that is. Cursor has no reliable waiting signal. No account, and what it collects stays on your Mac.
 
 [Website](https://pitwall.oasislab.dev) · [Download](https://github.com/JasonHZS/pitwall-collector/releases/latest) · [中文](README.zh-CN.md)
 
@@ -9,7 +9,7 @@ Supervise the coding agents you already run, from the Mac menu bar. Pitwall is a
 | | License |
 | --- | --- |
 | `collector/`: the hooks, Pi extension and OpenCode plugin that record agent events on your Mac | [MIT](LICENSE) |
-| `Pitwall.app` in [Releases](https://github.com/JasonHZS/pitwall-collector/releases): the menu bar app that reads those events | Proprietary, see the [terms](https://pitwall.oasislab.dev/terms.html) |
+| `Pitwall.app` in [Releases](https://github.com/JasonHZS/pitwall-collector/releases): the macOS app that displays those events in its quick panel | Proprietary, see the [terms](https://pitwall.oasislab.dev/terms.html) |
 
 The collector is open so you can check exactly what it records, and so support for new agents can be contributed. The app is not open source.
 
@@ -60,7 +60,7 @@ pitwall-collector uninstall   # or, with the DMG: sh /Applications/Pitwall.app/C
 | Qoder CN | Standalone desktop app 0.5.3; hooks in `~/.qoder-cn/settings.json` | Native questions verified. Approve / deny commands and answer questions in Pitwall for up to 60 seconds; live integration validation pending | Opens the app only; exact session navigation not verified |
 | DeepSeek Harness | Desktop app. Status is read from local logs; no plugin required for status. Optional navigation plugin checked on 0.2.1-rc.3 and rc.5 | Command approvals and questions show as waiting. Answer only in Harness | After you agree, the optional plugin jumps by session ID. Otherwise it only opens the app and says why |
 | ZCode | Desktop 3.17.2 built-in agent. Status is read from local records | Optional hooks enable in-app permission decisions and supported questions | Opens ZCode |
-| Antigravity | Desktop 2.35.2 and CLI (`agy`) 1.5.18. Watches local sessions without hooks; hooks add CLI approvals, questions, and terminal clues | Flags native command and question waits. CLI interactive commands can be approved or denied in Pitwall (up to 60 s); desktop commands stay in Antigravity. Structured questions can be answered in Pitwall | Desktop selects the sidebar session via optional macOS Accessibility; CLI returns to its terminal tab by tty or tmux pane |
+| Antigravity | Desktop 2.35.2 and CLI (`agy`) 1.5.18. Monitors local sessions | Shows native command and question waits. Approving or denying commands and answering structured questions in Pitwall for the CLI are pending live validation; use the CLI to respond for now. Desktop commands stay in Antigravity | Desktop selects the sidebar session via optional macOS Accessibility; returning to the original CLI terminal tab or tmux pane is pending live validation |
 
 In-app approve or deny covers Claude Code, Codex, Devin, Pi, OpenCode, Qoder CN and ZCode. Qoder CN interception awaits live validation. Cursor, Kimi Code and DeepSeek Harness approvals are not answered in Pitwall.
 
@@ -135,9 +135,9 @@ The collector stores request / waiting / reply excerpts capped at 80 / 120 / 160
 
 ## Antigravity
 
-Pitwall monitors Antigravity desktop (`~/.gemini/antigravity/`) and CLI (`agy`, `~/.gemini/antigravity-cli/`) sessions and native command/question waits from local records. Desktop sessions return via optional macOS Accessibility access; CLI sessions return to their terminal tab by tty or tmux pane.
+Pitwall monitors Antigravity desktop (`~/.gemini/antigravity/`) and CLI (`agy`, `~/.gemini/antigravity-cli/`) sessions and native command/question waits from local records. Desktop sessions return via optional macOS Accessibility access. For the CLI, in-Pitwall approvals, structured answers, the 60-second fallback, and return to the original terminal tab or tmux pane are pending live validation. Use the CLI itself to respond for now.
 
 Pitwall installs its Antigravity hooks when it detects Antigravity desktop or `agy`. To manage them manually from this repository, run `sh collector/install.sh install antigravity` or `sh collector/install.sh uninstall antigravity`. The bundled installer also exposes these commands through `pitwall-collector` for Homebrew users. It backs up `~/.gemini/config/hooks.json` before changes and preserves other hooks. Start a new task to load the configuration.
 
 - `pitwall-hook-antigravity` runs on `SessionStart`, `PreInvocation` and `Stop`, recording CLI session identifiers, working directories, stop reasons or errors, and terminal clues to `~/.pitwall/events/antigravity.jsonl`. Lifecycle events omit user input. Desktop and IDE payloads exit immediately without writing events.
-- `pitwall-approval antigravity` runs on `PreToolUse` for `ask_question` and `run_command`. It handles structured `ask_question` calls for both desktop and CLI, and interactive CLI `run_command` approvals (skipping non-interactive `-p` runs, `--dangerously-skip-permissions`, and sandboxed commands in default `auto` mode). Desktop `run_command` and IDE payloads delegate immediately back to Antigravity's native policy. Pending requests and answers are stored temporarily on your Mac and removed after handling or timeout (60 seconds).
+- `pitwall-approval antigravity` runs on `PreToolUse` for `ask_question` and `run_command`. The hook is wired for structured `ask_question` calls on desktop and CLI, and for interactive CLI `run_command` approvals (skipping non-interactive `-p` runs, `--dangerously-skip-permissions`, and sandboxed commands in default `auto` mode). Desktop `run_command` and IDE payloads delegate immediately back to Antigravity's native policy. The hook stores pending requests and answers temporarily on your Mac and is configured to clean up after handling or a 60-second timeout. This describes the hook implementation, not verified end-to-end CLI behavior.
