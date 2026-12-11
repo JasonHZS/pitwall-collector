@@ -1,6 +1,6 @@
 # Pitwall
 
-在 Mac 菜单栏监督你已经在跑的 Coding Agent。Pitwall 在本机统一查看 Codex、Claude Code、Cursor、Pi、OpenCode、Devin、Kimi Code、DeepSeek Harness、Qoder CN、ZCode 和 Antigravity 的会话：谁已完成、失败或需要处理，并在能定位时返回原会话。Cursor 没有可靠的等待信号。不需要账号，采集的数据只留在你的 Mac 上。
+用 Mac 上的快速面板查看正在运行的 Coding Agent。Pitwall 在本机统一查看 Codex、Claude Code、Cursor、Pi、OpenCode、Devin、Kimi Code、DeepSeek Harness、Qoder CN、ZCode 和 Antigravity 的会话：谁已完成、失败或需要处理，并在能定位时返回原会话。Cursor 没有可靠的等待信号。不需要账号，采集的数据只留在你的 Mac 上。
 
 [官网](https://pitwall.oasislab.dev) · [下载](https://github.com/JasonHZS/pitwall-collector/releases/latest) · [English](README.md)
 
@@ -9,7 +9,7 @@
 | | 许可 |
 | --- | --- |
 | `collector/`：在你的 Mac 上记录 Agent 事件的 hook、Pi 扩展与 OpenCode 插件 | [MIT](LICENSE) |
-| [Releases](https://github.com/JasonHZS/pitwall-collector/releases) 中的 `Pitwall.app`：读取这些事件的菜单栏 App | 专有软件，见[使用条款](https://pitwall.oasislab.dev/terms.html) |
+| [Releases](https://github.com/JasonHZS/pitwall-collector/releases) 中的 `Pitwall.app`：在快速面板中展示这些事件的 macOS App | 专有软件，见[使用条款](https://pitwall.oasislab.dev/terms.html) |
 
 采集器开源，方便你核对它究竟记录了什么，也方便社区贡献新 Agent 的接入。App 不开源。
 
@@ -58,7 +58,7 @@ pitwall-collector uninstall   # DMG 安装时：sh /Applications/Pitwall.app/Con
 | Qoder CN | 独立桌面版 0.5.3；用户级 hooks | 原生提问已实测；新增在 Pitwall 批准 / 拒绝命令与回答问题（60 秒），接管交互待验收 | 只打开应用，未验证精准定位 |
 | DeepSeek Harness | 桌面版。状态只读本地日志，不必为采集装插件。可选导航插件已在 0.2.1-rc.3 与 rc.5 核对 | 命令审批与提问显示为等待。只能在 Harness 中回答 | 同意后，可选插件按会话 ID 跳转。否则只打开应用并说明原因 |
 | ZCode | 桌面版 3.17.2 内置原生 Agent；状态直接读本机记录 | 安装可选交互 hooks 后，在 Pitwall 中批准 / 拒绝工具请求和回答受支持的问题 | 只打开 ZCode |
-| Antigravity | 桌面版 2.35.2 与 CLI（`agy`）1.5.18；读取本机会话，hooks 补充 CLI 审批、问答与终端线索 | 提示原生命令与提问等待；CLI 交互命令可在 Pitwall 批准 / 拒绝（最多 60 秒），桌面版命令仍在 Antigravity 处理；桌面版与 CLI 结构化提问可在 Pitwall 回答 | 桌面版通过可选的 macOS 辅助功能权限定位侧栏会话；CLI 按 tty / tmux pane 返回终端标签页 |
+| Antigravity | 桌面版 2.35.2 与 CLI（`agy`）1.5.18；监控本机会话 | 提示原生命令与提问等待。CLI 在 Pitwall 内批准 / 拒绝命令及回答结构化提问仍待实际验收，目前请在 CLI 中处理；桌面版命令仍在 Antigravity 处理 | 桌面版通过可选的 macOS 辅助功能权限定位侧栏会话；CLI 返回原终端标签页或 tmux 窗格仍待实际验收 |
 
 在 Pitwall 里批准或拒绝覆盖 Claude Code、Codex、Devin、Pi、OpenCode、Qoder CN 和 ZCode；Qoder CN 的接管交互待真实验收。Cursor、Kimi Code 和 DeepSeek Harness 的审批不能在 Pitwall 里作答。
 
@@ -139,9 +139,9 @@ pitwall-collector install zcode
 
 ## Antigravity
 
-Pitwall 读取 Antigravity 桌面版（`~/.gemini/antigravity/`）与 CLI（`agy`，`~/.gemini/antigravity-cli/`）的本机会话记录，监控会话状态和原生命令 / 提问等待。桌面版精准返回会话使用可选的 macOS 辅助功能权限；CLI 返回原终端标签页使用 tty 或 tmux pane 线索。
+Pitwall 读取 Antigravity 桌面版（`~/.gemini/antigravity/`）与 CLI（`agy`，`~/.gemini/antigravity-cli/`）的本机会话记录，监控会话状态和原生命令 / 提问等待。桌面版精准返回会话使用可选的 macOS 辅助功能权限。CLI 在 Pitwall 内审批、回答结构化提问、60 秒后回落原生流程，以及返回原终端标签页或 tmux 窗格，均待实际验收。目前请在 CLI 中处理审批和提问。
 
 Pitwall 检测到 Antigravity 桌面版或 `agy` 后自动安装交互 hooks。从本仓库手动管理时，可运行 `sh collector/install.sh install antigravity` 或 `sh collector/install.sh uninstall antigravity`。Homebrew 用户可通过 App 附带的 `pitwall-collector` 命令执行同样的操作。安装器修改前会备份 `~/.gemini/config/hooks.json`，并保留其他 hooks。新开的任务会加载配置。
 
 - `pitwall-hook-antigravity` 挂在 `SessionStart`、`PreInvocation` 与 `Stop`，只为 CLI 会话把标识、目录、终止原因或错误及终端线索追加到 `~/.pitwall/events/antigravity.jsonl`，不摘录用户输入；桌面版与 IDE 载荷直接返回且不写盘。
-- `pitwall-approval antigravity` 挂在 `PreToolUse`（`^ask_question$` 与 `^run_command$`）：接管桌面版与 CLI 的结构化 `ask_question` 提问，以及 CLI 交互会话的 `run_command` 审批（跳过 `-p` 打印模式、`--dangerously-skip-permissions` 与默认 `auto` 模式下的沙盒命令）。桌面版 `run_command` 与 IDE 载荷立即返回 `allow` 交回原生策略。待批请求、问题和回答暂存在本机，处理或 60 秒超时后清理并回落原生界面。
+- `pitwall-approval antigravity` 挂在 `PreToolUse`（`^ask_question$` 与 `^run_command$`）：代码已接入桌面版与 CLI 的结构化 `ask_question` 提问，以及 CLI 交互会话的 `run_command` 审批（跳过 `-p` 打印模式、`--dangerously-skip-permissions` 与默认 `auto` 模式下的沙盒命令）。桌面版 `run_command` 与 IDE 载荷立即返回 `allow` 交回原生策略。待批请求、问题和回答暂存在本机，hook 设置为在处理完毕或 60 秒超时后清理。这是 hook 的实现说明，不代表 CLI 端到端交互已验收。
