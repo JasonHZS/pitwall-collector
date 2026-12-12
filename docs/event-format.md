@@ -37,7 +37,8 @@ This file format is the only public interface between the collector and anything
 | `turn_id` | string | The agent's ID for the current turn or generation, when it has one |
 | `prompt_id` | string | Claude Code: ID of the current request; follow-up input in the same turn keeps it. Qoder CN: `request_set_id` (Stop: `parent_request_set_id`). Truncated to 80 |
 | `agent_id`, `agent_type` | string | Claude Code: set on events from a subagent. Truncated to 80 and 60 |
-| `cwd` | string | Working directory of the session (Devin: its project directory) |
+| `request_id` | string | Original OpenCode permission or form ID. When a permission ID cannot be used in a filename, the temporary approval file carries it in `source_request_id` and uses a separate safe `id` for the decision file. |
+| `cwd` | string | Working directory of the session (Devin: its project directory). OpenCode subagent requests use the asking session's directory when available, with the root session's `session_id`. |
 | `workspace_roots` | array of strings | Cursor: the workspace folders |
 | `transcript_path` | string | Path of the agent's own transcript or session file |
 | `model`, `permission_mode`, `source` | string | As reported by the agent |

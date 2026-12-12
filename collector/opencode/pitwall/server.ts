@@ -271,6 +271,7 @@ function openApproval(ctx: any, event: Event, sessionID: string, rootID: string,
     chmodSync(APPROVALS, 0o700)
     writeFileSync(`${requestFile}.tmp`, JSON.stringify({
       v: 1, id, agent: "opencode", created_at: Date.now() / 1000, pid: process.pid,
+      source_request_id: id === requestID ? undefined : requestID,
       session_id: rootID, cwd, tool_name: action, tool_input: toolInput,
     }))
     renameSync(`${requestFile}.tmp`, requestFile)
@@ -348,6 +349,11 @@ function handle(ctx: any, event: Event, owned: Set<string>) {
   }
 
   if (typeof sessionID !== "string") return
+  if (type === "session.moved") {
+    // event.location still identifies the old location. The parent link is unchanged.
+    if (typeof data.location?.directory === "string") state.cwd.set(sessionID, data.location.directory)
+    return
+  }
   const rootID = rootOf(sessionID)
   const cwd = state.cwd.get(sessionID) ?? state.cwd.get(rootID) ?? event.location?.directory
   const child = rootID !== sessionID

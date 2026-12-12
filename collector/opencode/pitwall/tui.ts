@@ -3,10 +3,11 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 
 // Runs inside each OpenCode terminal client. The server plugin cannot know which terminal shows a
-// session, so every client publishes what it shows, and Pitwall asks a client to switch sessions.
+// session, so every client publishes what it shows and handles local focus and pin requests.
 const HOME = process.env.PITWALL_HOME || join(homedir(), ".pitwall")
 const CLIENTS = join(HOME, "opencode", "clients")
 const FOCUS = join(HOME, "opencode", "focus")
+const PIN = join(HOME, "opencode", "pin")
 const POLL_MS = 300
 const SAFE = /^[A-Za-z0-9_.-]{1,128}$/
 
@@ -37,11 +38,11 @@ function snapshot(ctx: any, started: number) {
     current,
     tabs: [...new Set(tabs.map((tab: any) => tab?.sessionID).filter((id: unknown) => typeof id === "string")
       .map((id: string) => rootOf(ctx, id)))],
+    supportsPin: !process.env.TMUX,
   }
 }
 
-/// A focus request is the session ID Pitwall wants this client to show.
-function takeFocus(file: string): string | undefined {
+function takeRequest(file: string): string | undefined {
   const value = attempt(() => readFileSync(file, "utf8").trim())
   if (value === undefined) return undefined
   attempt(() => rmSync(file, { force: true }))
@@ -60,17 +61,26 @@ export default {
     const started = Math.round(Date.now() - process.uptime() * 1000)
     const clientFile = join(CLIENTS, `${process.pid}.json`)
     const focusFile = join(FOCUS, String(process.pid))
+    const pinFile = join(PIN, String(process.pid))
     let written = ""
     // A request left for an earlier process with this pid is not for this client.
     attempt(() => rmSync(focusFile, { force: true }))
+    attempt(() => rmSync(pinFile, { force: true }))
     const tick = () => {
-      const sessionID = takeFocus(focusFile)
+      const sessionID = takeRequest(focusFile)
+      const pinRequest = takeRequest(pinFile)
       if (sessionID) focus(ctx, sessionID)
-      const text = JSON.stringify(snapshot(ctx, started))
-      if (text === written) return
+      const state = snapshot(ctx, started)
+      const text = JSON.stringify(state)
+      // A pending focus request can change the route after the pin shortcut was pressed.
+      const pinReply = pinRequest && state.supportsPin
+        ? (sessionID ? { cancelledPinRequest: pinRequest } : { pinRequest })
+        : undefined
+      if (!pinReply && text === written) return
       const saved = attempt(() => {
         mkdirSync(CLIENTS, { recursive: true })
-        writeFileSync(`${clientFile}.tmp`, text)
+        const report = pinReply ? JSON.stringify({ ...state, ...pinReply }) : text
+        writeFileSync(`${clientFile}.tmp`, report)
         renameSync(`${clientFile}.tmp`, clientFile)
         return true
       })
@@ -82,6 +92,7 @@ export default {
     const remove = () => {
       attempt(() => rmSync(clientFile, { force: true }))
       attempt(() => rmSync(focusFile, { force: true }))
+      attempt(() => rmSync(pinFile, { force: true }))
     }
     process.once("exit", remove)
     return () => {

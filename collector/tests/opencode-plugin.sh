@@ -174,6 +174,24 @@ check("deny calls permission.reply with reject, never always",
   replies.some((reply) => reply.requestID === "per_deny" && reply.decision === "reject") &&
   replies.every((reply) => reply.decision !== "always"));
 
+// OpenCode 2.1.2 sends the old directory in event.location and the destination in data.location.
+await event("session.moved", { sessionID: childID, location: { directory: "/moved" } }, false, "/child");
+await event("form.created", { form: { id: "frm_moved", sessionID: childID, title: "Moved form" } }, false, "/moved");
+await event("permission.asked", { sessionID: childID, id: "per:1", action: "shell", resources: ["printf CHILD"] });
+req = await nextRequest();
+check("a moved child keeps its root but uses its new directory for forms and permissions",
+  req.session_id === rootID && req.cwd === "/moved" &&
+  ["per:1", "frm_moved"].every((id) => records().some((row) =>
+    row.request_id === id && row.session_id === rootID && row.cwd === "/moved")));
+await event("form.cancelled", { sessionID: childID, id: "frm_moved" }, false, "/moved");
+check("a rewritten file ID keeps the original permission ID for matching the event",
+  /^[0-9]+-[0-9]+-[0-9]+$/.test(req.id) && req.source_request_id === "per:1" &&
+  records().some((row) => row.session_id === req.session_id && row.request_id === req.source_request_id));
+decide(req.id, "deny");
+await sleep(275);
+check("the safe decision filename still replies to the original request on the child",
+  replies.some((reply) => reply.requestID === "per:1" && reply.sessionID === childID && reply.decision === "reject"));
+
 await event("permission.asked", { sessionID: rootID, id: "per_cap", action: "shell", resources: ["x".repeat(5000)] });
 req = await nextRequest();
 check("approval tool input uses the 4,000-character Pi cap", req.tool_input._truncated?.length === 4000);

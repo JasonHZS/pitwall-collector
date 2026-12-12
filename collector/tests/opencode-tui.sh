@@ -3,7 +3,7 @@ set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/pitwall-opencode-tui.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
-PITWALL_HOME="$tmp/pitwall" TERM_PROGRAM=otty PW_OPENCODE_TUI="$root/opencode/pitwall/tui.ts" node --no-warnings --input-type=module -e '
+PITWALL_HOME="$tmp/pitwall" TERM_PROGRAM=otty TMUX= PW_OPENCODE_TUI="$root/opencode/pitwall/tui.ts" node --no-warnings --input-type=module -e '
 import { pathToFileURL } from "node:url";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -12,6 +12,8 @@ const home = process.env.PITWALL_HOME;
 const clientFile = join(home, "opencode", "clients", `${process.pid}.json`);
 const focusDir = join(home, "opencode", "focus");
 const focusFile = join(focusDir, String(process.pid));
+const pinDir = join(home, "opencode", "pin");
+const pinFile = join(pinDir, String(process.pid));
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const checks = [];
 const check = (name, ok) => checks.push([name, !!ok]);
@@ -40,10 +42,12 @@ const ctx = {
 // A request left behind by an earlier process with this pid.
 mkdirSync(focusDir, { recursive: true });
 writeFileSync(focusFile, "ses_other");
+mkdirSync(pinDir, { recursive: true });
+writeFileSync(pinFile, "old-process");
 const mod = await import(pathToFileURL(process.env.PW_OPENCODE_TUI).href);
 const cleanup = await mod.default.setup(ctx);
 check("a request left for an earlier process with this pid is dropped at startup",
-  !existsSync(focusFile) && calls.length === 0);
+  !existsSync(focusFile) && !existsSync(pinFile) && calls.length === 0);
 let client = read();
 check("client file names this process, its terminal and start time",
   client?.pid === process.pid && client.terminal === "otty" && client.cwd === "/repo" &&
@@ -69,9 +73,43 @@ writeFileSync(focusFile, "../escape");
 await sleep(700);
 check("an unsafe session id is dropped without navigating", calls.length === before && !existsSync(focusFile));
 
-route = { type: "home" };
+route = { type: "session", sessionID: "ses_child" };
+writeFileSync(pinFile, "first-pin-request");
 await sleep(700);
-check("the home screen publishes no current session", read()?.current === null);
+client = read();
+check("a pin request acknowledges the fresh root route without navigating",
+  client?.supportsPin === true && client.pinRequest === "first-pin-request" && client.current === "ses_root" &&
+  calls.length === before && !existsSync(pinFile));
+
+route = { type: "session", sessionID: "ses_other" };
+await sleep(700);
+check("a route change invalidates the previous pin acknowledgement",
+  read()?.current === "ses_other" && read()?.pinRequest === undefined);
+
+writeFileSync(focusFile, "ses_root");
+writeFileSync(pinFile, "pin-during-focus");
+await sleep(850);
+check("a pin concurrent with focus is cancelled and never acknowledges the new route",
+  read()?.current === "ses_root" && read()?.cancelledPinRequest === "pin-during-focus" &&
+  read()?.pinRequest === undefined && !existsSync(pinFile));
+
+writeFileSync(pinFile, "retry-after-focus");
+await sleep(700);
+check("a new pin request after focus completes acknowledges the new route",
+  read()?.current === "ses_root" && read()?.pinRequest === "retry-after-focus" && read()?.cancelledPinRequest === undefined);
+
+route = { type: "home" };
+writeFileSync(pinFile, "pin-from-home");
+await sleep(700);
+check("the home screen acknowledges the request with no current session",
+  read()?.current === null && read()?.pinRequest === "pin-from-home");
+
+process.env.TMUX = "tmux-fixture";
+route = { type: "session", sessionID: "ses_root" };
+writeFileSync(pinFile, "pin-from-tmux");
+await sleep(700);
+check("a tmux client reports its route without acknowledging a foreground pin",
+  read()?.current === "ses_root" && read()?.supportsPin === false && read()?.pinRequest === undefined);
 
 await cleanup();
 check("cleanup removes the client file", !existsSync(clientFile));
