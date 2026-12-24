@@ -10,6 +10,9 @@ config="$HOME/.gemini/config/hooks.json"
 mkdir -p "$HOME/.gemini/config"
 printf '%s\n' '{"existing":{"enabled":false}}' > "$config"
 sh "$root/install.sh" auto-install-antigravity antigravity >/dev/null
+test ! -d "$PITWALL_HOME/bin"
+jq -e '. == {existing:{enabled:false}}' "$config" >/dev/null
+sh "$root/install.sh" install antigravity >/dev/null
 test ! -d "$HOME/.gemini/antigravity"
 test -x "$PITWALL_HOME/bin/pitwall-approval"
 test -x "$PITWALL_HOME/bin/pitwall-hook-antigravity"
@@ -27,6 +30,8 @@ for legacy_matcher in '^(run_command|ask_question)$' '^ask_question$'; do
   printf '%s\n' 'previous version' > "$PITWALL_HOME/bin/pitwall-approval"
   printf '%s\n' 'previous hook' > "$PITWALL_HOME/bin/pitwall-hook-antigravity"
   sh "$root/install.sh" auto-install-antigravity antigravity >/dev/null
+  grep -q "previous version" "$PITWALL_HOME/bin/pitwall-approval"
+  sh "$root/install.sh" install antigravity >/dev/null
   cmp "$root/bin/pitwall-approval" "$PITWALL_HOME/bin/pitwall-approval"
   cmp "$root/bin/pitwall-hook-antigravity" "$PITWALL_HOME/bin/pitwall-hook-antigravity"
   cmp "$config" "$tmp/first"
@@ -200,6 +205,17 @@ jq '.["pitwall-interactions"].enabled = false' "$tmp/first" > "$tmp/disabled"
 cp "$tmp/disabled" "$config"
 sh "$root/install.sh" auto-install-antigravity antigravity >/dev/null
 cmp "$config" "$tmp/disabled"
+mkdir -p "$HOME/.gemini/antigravity"
+sh "$root/install.sh" install >/dev/null
+cmp "$config" "$tmp/disabled"
+rmdir "$HOME/.gemini/antigravity"
+sh "$root/install.sh" install antigravity >/dev/null
+cmp "$config" "$tmp/first"
+jq '.["pitwall-interactions"].custom = true' "$tmp/disabled" > "$tmp/custom"
+cp "$tmp/custom" "$config"
+if sh "$root/install.sh" install antigravity >/dev/null 2>&1; then exit 1; fi
+cmp "$config" "$tmp/custom"
+cp "$tmp/disabled" "$config"
 
 # Global uninstall after auto-install (without ~/.gemini/antigravity) must keep the opt-out marker.
 sh "$root/install.sh" uninstall >/dev/null

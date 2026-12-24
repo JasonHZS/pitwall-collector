@@ -482,6 +482,7 @@ touch -t "$(date -v-1M +%Y%m%d%H%M.%S)" "$APPR/listening"
 wait $pid
 check "监听过期：无输出退出并删除请求" sh -c "test ! -e '$reqfile' && test ! -s '$tmp/stale.out'"
 check "Codex 缺少当前轮 metadata 时直接退出" test -z "$(printf '%s' "$req" | "$APPROVAL" codex)"
+sh "$root/tests/legacy-paths.sh" || fails=$((fails + 1))
 sh "$root/tests/qoder-cn.sh" || fails=$((fails + 1))
 sh "$root/tests/qoder-approval.sh" || fails=$((fails + 1))
 sh "$root/tests/antigravity.sh" || fails=$((fails + 1))

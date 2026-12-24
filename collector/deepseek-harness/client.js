@@ -30,27 +30,25 @@ window.__ModuleLoader__.load({
       };
       const selectionReadable = row => object(row?.retainedBy)
         && (row.retainedBy.mainView === undefined || (Number.isFinite(row.retainedBy.mainView) && row.retainedBy.mainView >= 0));
-      // Chrome exposes the root's class list to macOS Accessibility. Publish only the
-      // visible main session ID, independently of titles and navigation polling.
+      // 置顶和返回都只认唯一可见、非草稿且未归档的主会话。
+      const coversChat = root => !root || root.querySelector('[data-sidebar-right-panel="fullscreen"][data-sidebar-right-open]:not([hidden], [hidden] *)') !== null;
+      const visibleSession = (current, covered) => {
+        if (!current?.ready || current.panel.activePanelId !== null || covered) return;
+        const visible = Object.entries(current.catalog.byId).filter(([, row]) => (row?.retainedBy?.mainView ?? 0) > 0);
+        if (visible.length !== 1) return;
+        const [[id, row]] = visible;
+        if (selectionReadable(row) && row.blank === false && !current.workspaces.archivedSessionIds.includes(id)
+            && /^[a-zA-Z0-9_-]{1,128}$/.test(id)) return id;
+      };
       const pinMarker = () => {
         const root = document.getElementById('root');
         const stores = [ctx.sessions?.list, ctx.workspaces?.list, ctx.layout?.panelInfo];
         if (!root || stores.some(store => typeof store?.subscribe !== 'function')) return;
-        // Fullscreen right panels are independent of the central panel selection.
-        const coversChat = () => root.querySelector('[data-sidebar-right-panel="fullscreen"][data-sidebar-right-open]:not([hidden], [hidden] *)') !== null;
-        let sidebarCoversChat = coversChat();
+        let sidebarCoversChat = coversChat(root);
         let marker;
         const update = () => {
-          const current = state();
-          let next;
-          if (current?.ready && current.panel.activePanelId === null && !sidebarCoversChat) {
-            const visible = Object.entries(current.catalog.byId).filter(([, row]) => (row?.retainedBy?.mainView ?? 0) > 0);
-            if (visible.length === 1) {
-              const [[id, row]] = visible;
-              if (selectionReadable(row) && row.blank === false && !current.workspaces.archivedSessionIds.includes(id)
-                  && /^[a-zA-Z0-9_-]{1,128}$/.test(id)) next = `pitwall-dsh-main-session-${id}`;
-            }
-          }
+          const id = visibleSession(state(), sidebarCoversChat);
+          const next = id && `pitwall-dsh-main-session-${id}`;
           if (marker === next) return;
           if (marker) root.classList.remove(marker);
           if (next) root.classList.add(next);
@@ -58,7 +56,7 @@ window.__ModuleLoader__.load({
         };
         const unsubscribe = stores.map(store => store.subscribe(update));
         const observer = new MutationObserver(() => {
-          const covered = coversChat();
+          const covered = coversChat(root);
           if (covered === sidebarCoversChat) return;
           sidebarCoversChat = covered;
           update();
@@ -117,16 +115,26 @@ window.__ModuleLoader__.load({
           if (!selectionReadable(beforeOpen.catalog.byId[sessionID])) return 'incompatible';
           if (beforeOpen.workspaces.archivedSessionIds.includes(sessionID)) return 'archived';
           ctx.uiWorkspace.openSession(sessionID);
-          let afterOpen = state();
-          if (!afterOpen || (afterOpen.ready && afterOpen.catalog.byId[sessionID] && !selectionReadable(afterOpen.catalog.byId[sessionID]))) return 'incompatible';
-          // 主面板打开时中间区域不是对话。openSession 的 reveal 通常已关掉它；快照仍盖住目标时再请求一次。
-          const selected = snapshot => snapshot.ready && (snapshot.catalog.byId[sessionID]?.retainedBy.mainView ?? 0) > 0;
-          if (selected(afterOpen) && afterOpen.panel.activePanelId !== null && typeof ctx.layout.selectPanel === 'function') {
-            try { ctx.layout.selectPanel(null); } catch { /* 仍以随后的快照判断，不把调用当成成功。 */ }
-            afterOpen = state();
-            if (!afterOpen || (afterOpen.ready && afterOpen.catalog.byId[sessionID] && !selectionReadable(afterOpen.catalog.byId[sessionID]))) return 'incompatible';
+          // 主视图可能异步更新。只在打开时尝试关闭一次主面板，后续轮询只读。
+          const verifyUntil = Math.min(expiresAt, Date.now() + 1000);
+          let first = true;
+          while (!signal.aborted && Date.now() < verifyUntil) {
+            const after = state();
+            if (!after) return 'incompatible';
+            if (after.ready) {
+              const row = after.catalog.byId[sessionID];
+              if (row && !selectionReadable(row)) return 'incompatible';
+              if (after.workspaces.archivedSessionIds.includes(sessionID)) return 'archived';
+              if (visibleSession(after, coversChat(document.getElementById('root'))) === sessionID) return 'selected';
+              if (first && row?.retainedBy.mainView > 0 && after.panel.activePanelId !== null
+                  && typeof ctx.layout.selectPanel === 'function') {
+                try { ctx.layout.selectPanel(null); } catch { /* 等待实际页面状态。 */ }
+              }
+            }
+            first = false;
+            await new Promise(resolve => setTimeout(resolve, 40));
           }
-          return selected(afterOpen) && afterOpen.panel.activePanelId === null ? 'selected' : 'failed';
+          return 'failed';
         } finally { if (typeof reference?.release === 'function') reference.release(); }
       };
       const start = request => {

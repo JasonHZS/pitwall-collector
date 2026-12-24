@@ -149,7 +149,11 @@ count_ours() {
 
 check_cfg() { # <agent> <配置文件> <期望个数>
   if [ ! -e "$2" ]; then bad "$1：$2 不存在"; return; fi
-  c=$(count_ours "$2")
+  if [ "$1" = qoder-cn ]; then
+    c=$("$JQ" '[.hooks[]?[]?.hooks[]? | select((.command // "") | contains("pitwall-hook qoder-cn "))] | length' "$2" 2>/dev/null || echo 0)
+  else
+    c=$(count_ours "$2")
+  fi
   if [ "$c" = "$3" ]; then ok "$1：$c 个 hook 已登记（$2）"; else bad "$1：登记了 $c 个，期望 $3（$2）→ 重跑 collector/install.sh install $1"; fi
 }
 
@@ -230,7 +234,7 @@ cmd_doctor() {
   check_cfg claude-code "$HOME/.claude/settings.json" 13
   check_cfg codex "$HOME/.codex/hooks.json" 9
   check_cfg cursor "$HOME/.cursor/hooks.json" 6
-  check_cfg qoder-cn "$HOME/.qoder-cn/settings.json" 14
+  check_cfg qoder-cn "$HOME/.qoder-cn/settings.json" 12
   check_devin_capabilities "$HOME/.config/devin/config.json"
   check_devin_events "$HOME/.config/devin/config.json"
   if [ -e "$HOME/.pi/agent/extensions/pitwall.ts" ]; then ok "pi：扩展已安装（$HOME/.pi/agent/extensions/pitwall.ts）"; else bad "pi：扩展未安装"; fi
@@ -319,7 +323,7 @@ cmd_hooks() {
   list_cfg claude-code "$HOME/.claude/settings.json" nested "Claude Code CLI 与桌面版共用；事件采集异步，审批 hook 同步"
   list_cfg codex "$HOME/.codex/hooks.json" nested "Codex Desktop 与 CLI 共用；在 Codex 设置 → 钩子 里信任后才运行（信任状态见 doctor）"
   list_cfg cursor "$HOME/.cursor/hooks.json" flat "Cursor IDE 与 cursor-agent 共用；只记录，不做决策"
-  list_cfg qoder-cn "$HOME/.qoder-cn/settings.json" nested "Qoder CN：审批与提问在 Pitwall 最多等待 60 秒；QueryEnd 确认最终结果"
+  list_cfg qoder-cn "$HOME/.qoder-cn/settings.json" nested "Qoder CN：另行安装交互 hooks 后，审批与提问在 Pitwall 最多等待 60 秒；QueryEnd 确认最终结果"
   list_cfg devin "$HOME/.config/devin/config.json" nested "Devin for Terminal（devin CLI）；事件采集只记录，审批 hook 只在你于 Pitwall 中点击时作答。PermissionRequest 也会在无人值守时触发，不代表一定在等你"
   echo
   if [ -f "$ext" ]; then

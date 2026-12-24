@@ -104,6 +104,36 @@ await sleep(700);
 check("the home screen acknowledges the request with no current session",
   read()?.current === null && read()?.pinRequest === "pin-from-home");
 
+const sendFocus = (token, opts = {}) => writeFileSync(focusFile, JSON.stringify({
+  v: 1, sessionID: "ses_other", token, started: client.started, expiresAt: Date.now() + 3000, ...opts,
+}));
+const navigate = ctx.ui.router.navigate;
+route = { type: "session", sessionID: "ses_root" };
+ctx.ui.router.navigate = () => { throw new Error("simulated router failure"); };
+sendFocus("failed");
+await sleep(650);
+check("a consumed request alone never acknowledges the target",
+  read()?.supportsFocusReply === true && !existsSync(focusFile) && !read()?.focusRequest && read()?.current === "ses_root");
+ctx.ui.router.navigate = () => {};
+sendFocus("delayed");
+writeFileSync(pinFile, "while-switching");
+await sleep(650);
+check("no acknowledgement before the route changes and concurrent pin is cancelled",
+  !read()?.focusRequest && read()?.cancelledPinRequest === "while-switching");
+route = { type: "session", sessionID: "ses_other" };
+await sleep(650);
+check("an asynchronous route change acknowledges only the latest request",
+  read()?.current === "ses_other" && read()?.focusRequest === "delayed");
+sendFocus("already-open");
+await sleep(650);
+check("an already visible session also gets a fresh acknowledgement", read()?.focusRequest === "already-open");
+ctx.ui.router.navigate = navigate;
+sendFocus("expired", { sessionID: "ses_root", expiresAt: Date.now() - 10 });
+await sleep(650);
+sendFocus("wrong-client", { sessionID: "ses_root", started: client.started - 100 });
+await sleep(650);
+check("expired requests and requests for another client cannot navigate", read()?.current === "ses_other");
+
 process.env.TMUX = "tmux-fixture";
 route = { type: "session", sessionID: "ses_root" };
 writeFileSync(pinFile, "pin-from-tmux");

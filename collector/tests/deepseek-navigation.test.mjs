@@ -30,7 +30,7 @@ async function until(predicate) {
   assert.fail('Timed out waiting for navigation');
 }
 
-function bridge(t, { archived = [], ready = Promise.resolve(), browser = false, acceptSelection = true, alter = () => {} } = {}) {
+function bridge(t, { archived = [], ready = Promise.resolve(), browser = false, covered = false, acceptSelection = true, alter = () => {} } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'pitwall-dsh-'));
   writeFileSync(join(directory, 'installed.json'), '{"v":1}');
   t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -47,10 +47,11 @@ function bridge(t, { archived = [], ready = Promise.resolve(), browser = false, 
   window.top = window;
   const navigated = [];
   const retained = [];
-  const row = { retainedBy: {} };
-  const catalog = { phase: 'ready', byId: { 'session-one': row, 'session-two': { retainedBy: {} } } };
+  const row = { blank: false, retainedBy: {} };
+  const catalog = { phase: 'ready', byId: { 'session-one': row, 'session-two': { blank: false, retainedBy: {} } } };
   vm.runInNewContext(readFileSync(join(source, 'client.js'), 'utf8'), {
     window, AbortController, AbortSignal, setTimeout, clearTimeout,
+    document: { getElementById: () => ({ querySelector: () => covered ? {} : null }) },
     fetch: (url, options) => fetch(new Request(`http://localhost${url}`, options)),
   });
   const ctx = { effect,
@@ -173,6 +174,27 @@ test('a newer request interrupts a navigation whose history never finishes loadi
   assert.equal(b.reply().status, 'selected');
   assert.deepEqual(b.navigated, ['session-two']);
 });
+test('navigation waits for an asynchronous main view update without opening twice', async t => {
+  let calls = 0;
+  const b = bridge(t, { alter: ctx => {
+    const open = ctx.uiWorkspace.openSession;
+    ctx.uiWorkspace.openSession = id => { calls++; setTimeout(() => open(id), 60); };
+  } });
+  b.request('delayed'); await until(() => b.reply());
+  assert.equal(b.reply().status, 'selected');
+  assert.equal(calls, 1);
+});
+for (const [name, options] of [
+  ['fullscreen sidebar', { covered: true }],
+  ['two retained views', { alter: ctx => { ctx.sessions.list.getSnapshot().byId['session-two'].retainedBy.mainView = 1; } }],
+  ['draft', { alter: ctx => { ctx.sessions.list.getSnapshot().byId['session-one'].blank = true; } }],
+]) {
+  test(`navigation does not confirm a hidden or ambiguous target: ${name}`, async t => {
+    const b = bridge(t, options);
+    b.request('hidden'); await until(() => b.reply());
+    assert.equal(b.reply().status, 'failed');
+  });
+}
 test('calling navigation without selecting the main view is failure', async t => {
   const b = bridge(t, { acceptSelection: false });
   b.request('request-one'); await until(() => b.reply());

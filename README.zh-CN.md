@@ -53,7 +53,7 @@ pitwall-collector uninstall   # DMG 安装时：sh /Applications/Pitwall.app/Con
 | Cursor | IDE 与后台 Agent | 没有可靠信号；不支持在 Pitwall 中审批 | 打开 Cursor |
 | Pi | 终端版 | 支持：扩展请求输入时；允许 / 拒绝类提示可在 Pitwall 中回答 | 终端标签页 |
 | Devin | Devin for Terminal | 不显示为等待。审批期间是状态未知。交互会话有审批通知 | 按 tty 选中终端标签。桌面会话只打开应用 |
-| OpenCode | 2.x 终端 TUI 与 `opencode run` | 权限与表单提示；权限可在 Pitwall 回答，表单需回到 OpenCode | 切换到打开该会话的 OpenCode 客户端所在的 Otty、终端或 iTerm 标签页并显示该会话；否则使用 `opencode -s <sessionID>` 重新打开 |
+| OpenCode | 2.x 终端 TUI 与 `opencode run` | 权限与表单提示；权限可在 Pitwall 回答，表单需回到 OpenCode | 切换到打开该会话的 OpenCode 客户端所在的 Otty、终端或 iTerm 标签页并请求切换，新版 TUI 用本机请求 ID 确认当前会话；没有打开该会话的客户端时使用 `opencode -s <sessionID>` 重新打开 |
 | Kimi Code | 桌面版。只读自己的日志，不必装 hook | 审批和提问可以显示为等待。不能在 Pitwall 中作答 | 只打开应用。不用会新建对话的链接 |
 | Qoder CN | 独立桌面版 0.5.3；用户级 hooks | 原生提问已实测；新增在 Pitwall 批准 / 拒绝命令与回答问题（60 秒），接管交互待验收 | 只打开应用，未验证精准定位 |
 | DeepSeek Harness | 桌面版。状态只读本地日志，不必为采集装插件。可选导航插件已在 0.2.1-rc.3 与 rc.5 核对 | 命令审批与提问显示为等待。只能在 Harness 中回答 | 同意后，可选插件按会话 ID 跳转。否则只打开应用并说明原因 |
@@ -82,7 +82,7 @@ OpenCode V2 插件在服务端订阅权限事件。Pitwall 可回复一次性允
 
 - Claude Code `AskUserQuestion`（`PermissionRequest`）：终端同时显示原生提问，先回答的一方生效；Pitwall 的回答作为 `updatedInput.answers` 返回。
 - Codex `request_user_input`、Devin `ask_user_question`：安装器在 `PreToolUse` 上为这两个工具单独登记 `pitwall-approval`。两者都等 hook 返回才显示原生提问，请在 60 秒内回答，否则照常显示原生提问。这两个工具的输入不接受回答，所以 hook 阻止这次调用，把你的回答写进模型读到的原因；终端会显示调用被拒绝，后面是你的回答。重新安装后需在 Codex 里信任新 hook。
-- Qoder CN `AskUserQuestion`：精确匹配的 `PreToolUse` hook 最多等 60 秒，然后阻止调用并把用户回答写进模型反馈；命令审批走 `PermissionRequest` allow / deny。更新 / 修复接入后新开任务生效；真实桌面接管交互待验收。
+- Qoder CN `AskUserQuestion`：精确匹配的 `PreToolUse` hook 最多等 60 秒，然后阻止调用并把用户回答写进模型反馈；命令审批走 `PermissionRequest` allow / deny。另行安装交互 hooks 后新开任务生效；真实桌面接管交互待验收。
 - Codex Desktop 用 `request_user_input_async` 提问：它立即返回、Agent 继续工作，所以 Pitwall 不拦截，只把会话显示为等待中并附第一题题目首行，直到你在 Codex 里回答。
 - Pi：Agent 运行中其它扩展弹出的普通选择框（只能选给定选项）与输入框，与审批一样和终端同时等待。Pi 示例中的 `question` / `questionnaire` 工具自绘界面，`tool_call` 先把题目交给 Pitwall 最多 60 秒，作答后以你的回答为原因阻止调用，否则照常显示工具自己的界面。
 - 不支持 Cursor 与 Kimi Code：Cursor 的提问工具尚未与 hook 联调验证，Kimi Code 的 hook 不等待回答。
@@ -117,7 +117,7 @@ Cursor 不支持：它没有只在需要你确认时触发的 hook，`before*` h
 
 ## Qoder CN
 
-用 `sh collector/install.sh install qoder-cn` 接入，`sh collector/install.sh uninstall qoder-cn` 卸载。修改 `~/.qoder-cn/settings.json` 前备份，保留其它设置与 hooks，重复安装不改顺序。新开任务生效；必要时重启 Qoder CN。卸载不删除采集事件与备份。
+用 `sh collector/install.sh install qoder-cn` 接入或修复基础监测，保留已有交互选择。审批和提问需另行执行 `sh collector/install.sh install-interactions qoder-cn`。安装或更新交互前需有完整的 12 个监测 hooks 和可执行的采集脚本，以便撤回过期请求。用 `uninstall-interactions qoder-cn` 单独移除交互 hooks，`sh collector/install.sh uninstall qoder-cn` 卸载全部。修改 `~/.qoder-cn/settings.json` 前备份，保留其它设置与 hooks，重复安装不改顺序。新开任务生效；必要时重启 Qoder CN。卸载不删除采集事件与备份。旧版使用其他 `PITWALL_HOME` 时，安装器按操作范围迁移或移除旧目录的标准登记。基础修复保留旧交互登记，自定义包装命令需自行检查。
 
 独立桌面版 0.5.3 已验证开始、完成、中断、原生提问与前台子 Agent。`Stop` 只作回复预览，最终结果由 `QueryEnd` 确认；原生等待通知按工具调用 ID 关联，避免并发工具返回误清等待。另登记同步审批与提问 hook，可在 Pitwall 中于 60 秒内批准 / 拒绝或回答，否则不输出决定并交回 Qoder 原生流程。未监听、不支持的提问、无效决定也交回原生流程；子 Agent 不接管。权限卡片、接管交互和致命错误尚待真实验证。IDE、CLI 与国际版不继承结论。
 
@@ -141,7 +141,7 @@ pitwall-collector install zcode
 
 Pitwall 读取 Antigravity 桌面版（`~/.gemini/antigravity/`）与 CLI（`agy`，`~/.gemini/antigravity-cli/`）的本机会话记录，监控会话状态和原生命令 / 提问等待。桌面版精准返回会话使用可选的 macOS 辅助功能权限。CLI 在 Pitwall 内审批、回答结构化提问、60 秒后回落原生流程，以及返回原终端标签页或 tmux 窗格，均待实际验收。目前请在 CLI 中处理审批和提问。
 
-Pitwall 检测到 Antigravity 桌面版或 `agy` 后自动安装交互 hooks。从本仓库手动管理时，可运行 `sh collector/install.sh install antigravity` 或 `sh collector/install.sh uninstall antigravity`。Homebrew 用户可通过 App 附带的 `pitwall-collector` 命令执行同样的操作。安装器修改前会备份 `~/.gemini/config/hooks.json`，并保留其他 hooks。新开的任务会加载配置。
+Pitwall 在用户确认后安装 Antigravity 可选交互 hooks。从本仓库手动管理时，可运行 `sh collector/install.sh install antigravity` 或 `sh collector/install.sh uninstall antigravity`。Homebrew 用户可通过 App 附带的 `pitwall-collector` 命令执行同样的操作。安装器修改前会备份 `~/.gemini/config/hooks.json`，并保留其他 hooks。明确指定 `install antigravity` 会重新启用已关闭的 Pitwall 默认组，未指定 Agent 的安装不会重新启用它。自定义组不会被覆盖。新开的任务会加载配置。
 
 - `pitwall-hook-antigravity` 挂在 `SessionStart`、`PreInvocation` 与 `Stop`，只为 CLI 会话把标识、目录、终止原因或错误及终端线索追加到 `~/.pitwall/events/antigravity.jsonl`，不摘录用户输入；桌面版与 IDE 载荷直接返回且不写盘。
 - `pitwall-approval antigravity` 挂在 `PreToolUse`（`^ask_question$` 与 `^run_command$`）：代码已接入桌面版与 CLI 的结构化 `ask_question` 提问，以及 CLI 交互会话的 `run_command` 审批（跳过 `-p` 打印模式、`--dangerously-skip-permissions` 与默认 `auto` 模式下的沙盒命令）。桌面版 `run_command` 与 IDE 载荷立即返回 `allow` 交回原生策略。待批请求、问题和回答暂存在本机，hook 设置为在处理完毕或 60 秒超时后清理。这是 hook 的实现说明，不代表 CLI 端到端交互已验收。

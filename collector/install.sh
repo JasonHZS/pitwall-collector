@@ -49,9 +49,41 @@ DEVIN_EVENTS='["SessionStart","SessionEnd","UserPromptSubmit","PreToolUse","Post
 # Qoder CN 0.5.3：QueryEnd 为最终轮次事件；审批与提问各自登记同步 hook。
 QODER_CN_EVENTS='["SessionStart","SessionEnd","UserPromptSubmit","PreToolUse","PostToolUse","PostToolUseFailure","PermissionRequest","PermissionDenied","Notification","Stop","StopFailure","QueryEnd"]'
 
-# pitwall 的 handler 以命令里含 pitwall-hook / pitwall-approval 识别；Claude/Codex 是两层结构，Cursor 是一层。
-JQ_DEFS='
-def ours: (.command // "") | tostring | (contains("pitwall-hook") or contains("pitwall-approval"));
+# 只管理安装器写入的命令，不能删除名称相似的其他工具。Qoder CN 的基础和交互配置分别维护。
+REGISTRATIONS="{\"claude-code\":$CLAUDE_EVENTS,\"codex\":$CODEX_EVENTS,\"cursor\":$CURSOR_EVENTS,\"devin\":$DEVIN_EVENTS,\"qoder-cn\":$QODER_CN_EVENTS}"
+ZCODE_BRIDGE_DEF='
+def zcode_bridge:
+  .command == ($bin + "/pitwall-hook-zcode") or
+  (.type == "process" and .timeoutMs == 65000 and
+   (.command // "" | tostring | test("^/[^[:space:];|&<>]+/bin/pitwall-hook-zcode$")));
+'
+JQ_DEFS="$ZCODE_BRIDGE_DEF"'
+# Older installs may use a different PITWALL_HOME. Only match a direct
+# invocation with the shipped handler shape, never a wrapper mentioning it.
+def monitor($agent):
+  (.command // "" | tostring) as $c |
+  ($c | split(" ") | last) as $event |
+  ($c == ($bin + "/pitwall-hook " + $agent + " " + $event) and ($event | test("^[A-Za-z]+$"))) or
+  (.type == "command" and ($registrations[$agent] | index($event)) != null and
+   ($c | test("^/[^[:space:];|&<>]+/bin/pitwall-hook " + $agent + " [A-Za-z]+$")) and
+   (if $agent == "claude-code" then .async == true and .timeout == 10
+    elif $agent == "codex" then
+      if $event == "SessionEnd" or $event == "Interrupt" then .async == null and .timeout == 3
+      else .async == true and .timeout == null end
+    elif $agent == "cursor" then .async == null and .timeout == null
+    else .async == null and .timeout == 10 end));
+def interaction($agent):
+  (.command // "" | tostring) as $c |
+  $agent != "cursor" and
+  ($c == ($bin + "/pitwall-approval " + $agent) or
+   (.type == "command" and .timeout == (if $agent == "claude-code" then 960 else 65 end) and .async == null and
+    ($c | test("^/[^[:space:];|&<>]+/bin/pitwall-approval " + $agent + "$"))));
+def ours:
+  ($scope | split(":")[1]) as $agent |
+  if $scope == "install:qoder-cn" then monitor($agent)
+  elif $scope == "install-interactions:qoder-cn" or $scope == "uninstall-interactions:qoder-cn" then interaction($agent)
+  elif $agent == "zcode" then zcode_bridge
+  else monitor($agent) or interaction($agent) end;
 def strip_nested:
   if (.hooks | type) == "object" then
     .hooks |= (with_entries(.value |= (map(.hooks |= map(select(ours | not))) | map(select((.hooks | length) > 0))))
@@ -96,13 +128,13 @@ count_ours() {
 edit_json() {
   file=$1 prog=$2
   shift 2
-  if [ -e "$file" ] && ! "$JQ" empty "$file" 2>/dev/null; then
+  if [ -e "$file" ] && ! "$JQ" -se 'length == 1 and (.[0] | type == "object")' "$file" >/dev/null 2>/dev/null; then
     say "  ✗ $file is not valid JSON; left unchanged" "  ✗ $file 不是合法 JSON，未修改"
     return 1
   fi
-  tmp="$file.pitwall.tmp"
+  tmp=$(mktemp "$file.pitwall.XXXXXX") || return 1
   # jq 出错或产出不是对象时绝不写回：调用方在 && 链里，set -e 不会替我们中止。
-  if ! { if [ -e "$file" ]; then cat "$file"; else printf '{}'; fi | "$JQ" "$@" "$JQ_DEFS $prog" > "$tmp"; } ||
+  if ! { if [ -e "$file" ]; then cat "$file"; else printf '{}'; fi | "$JQ" --arg scope "$cmd:$a" --arg bin "$BIN_DIR" --argjson registrations "$REGISTRATIONS" "$@" "$JQ_DEFS $prog" > "$tmp"; } ||
      ! "$JQ" -e 'type == "object"' "$tmp" >/dev/null 2>&1; then
     rm -f "$tmp"
     say "  ✗ could not build the new contents of $file; left unchanged" "  ✗ 生成 $file 的新内容失败，未修改"
@@ -114,8 +146,10 @@ edit_json() {
   fi
   if [ -e "$file" ]; then
     # 备份失败就不改：调用方在 || / && 里，set -e 不会替我们中止。
-    if ! { mkdir -p "$BACKUP_DIR" &&
-           cp -p "$file" "$BACKUP_DIR/$(printf '%s' "${file#"$HOME"/}" | sed 's/^\.//' | tr '/' '_')"; }; then
+    backup="$BACKUP_DIR/$(printf '%s' "${file#"$HOME"/}" | sed 's/^\.//' | tr '/' '_')"
+    # 同秒内连续授权两项能力也必须保留第一次写入前的原件。
+    if [ -e "$backup" ]; then backup="$backup.$$"; fi
+    if ! { mkdir -p "$BACKUP_DIR" && cp -p "$file" "$backup"; }; then
       rm -f "$tmp"
       say "  ✗ could not back up $file; left unchanged" "  ✗ 备份 $file 失败，未修改"
       return 1
@@ -224,18 +258,21 @@ install_devin() {
 
 install_qoder_cn() {
   [ -d "$HOME/.qoder-cn" ] || { say "qoder-cn: ~/.qoder-cn not found, skipped" "qoder-cn：未找到 ~/.qoder-cn，跳过"; return 0; }
-  edit_json "$QODER_CN_CFG" '
-    prune_nested($events)
-    | reduce $events[] as $e (.;
-        ensure_nested_all($e;
-          [{hooks: [{type: "command", command: ($hook + " qoder-cn " + $e), timeout: 10}]}]
-          + (if $e == "PermissionRequest" then
-               [{hooks: [{type: "command", command: ($approval + " qoder-cn"), timeout: 65}]}]
-             elif $e == "PreToolUse" then
-               [{matcher: "^AskUserQuestion$", hooks: [{type: "command", command: ($approval + " qoder-cn"), timeout: 65}]}]
-             else [] end)))' \
-    --argjson events "$QODER_CN_EVENTS" --arg hook "$HOOK" --arg approval "$APPROVAL" || return 1
-  say "qoder-cn: hooks installed; approvals and questions wait up to 60 seconds in Pitwall; start a new task (restart Qoder CN if needed)" "qoder-cn：已安装 hooks；审批与提问在 Pitwall 中最多等待 60 秒；请新开任务（必要时重启 Qoder CN）"
+  if [ "$cmd" = install-interactions ]; then
+    edit_json "$QODER_CN_CFG" '
+      prune_nested(["PermissionRequest","PreToolUse"])
+      | ensure_nested("PermissionRequest"; {hooks: [{type: "command", command: $approval, timeout: 65}]})
+      | ensure_nested("PreToolUse"; {matcher: "^AskUserQuestion$", hooks: [{type: "command", command: $approval, timeout: 65}]})
+    ' --arg approval "$APPROVAL qoder-cn" || return 1
+    say "qoder-cn: approvals and questions wait up to 60 seconds in Pitwall" "qoder-cn：审批与提问在 Pitwall 中最多等待 60 秒"
+  else
+    edit_json "$QODER_CN_CFG" '
+      prune_nested($events)
+      | reduce $events[] as $e (.; ensure_nested($e;
+          {hooks: [{type: "command", command: ($hook + " qoder-cn " + $e), timeout: 10}]}))
+    ' --argjson events "$QODER_CN_EVENTS" --arg hook "$HOOK" || return 1
+    say "qoder-cn: monitoring installed; interaction hooks unchanged" "qoder-cn：已安装监测 hooks，保留原有交互设置"
+  fi
 }
 
 uninstall_qoder_cn() {
@@ -255,6 +292,8 @@ antigravity_present() {
 
 install_antigravity() {
   antigravity_requested || antigravity_present || return 0
+  explicit=false
+  if antigravity_requested; then explicit=true; fi
   mkdir -p "$(dirname "$ANTIGRAVITY_CFG")" || return 1
   edit_json "$ANTIGRAVITY_CFG" '
     def legacy_entry($matcher): {PreToolUse: [{matcher: $matcher,
@@ -268,13 +307,16 @@ install_antigravity() {
         {matcher: "^run_command$", hooks: [{type: "command", command: (($approval | @sh) + " antigravity"), timeout: 65}]}
       ]
     };
-    # On discovery, migrate only the exact legacy entries shipped by Pitwall.
-    if $action == "auto-install-antigravity" and has("pitwall-interactions")
-       and .["pitwall-interactions"] != legacy_entry("^(run_command|ask_question)$")
-       and .["pitwall-interactions"] != legacy_entry("^ask_question$")
-       and .["pitwall-interactions"] != current_entry then .
+    # Only an explicit Antigravity repair can re-enable a disabled stock group.
+    .["pitwall-interactions"] as $group |
+    ($group | if .enabled == false then del(.enabled) else . end) as $base |
+    if has("pitwall-interactions") and
+       $base != legacy_entry("^(run_command|ask_question)$") and
+       $base != legacy_entry("^ask_question$") and
+       $base != current_entry then error("custom Antigravity hooks")
+    elif $group.enabled == false and ($explicit | not) then .
     else .["pitwall-interactions"] = current_entry end
-  ' --arg approval "$APPROVAL" --arg ag_hook "$BIN_DIR/pitwall-hook-antigravity" --arg action "$cmd" || return 1
+  ' --arg approval "$APPROVAL" --arg ag_hook "$BIN_DIR/pitwall-hook-antigravity" --argjson explicit "$explicit" || return 1
   rm -f "$PW_HOME/antigravity-hooks-uninstalled"
 }
 
@@ -291,9 +333,9 @@ uninstall_antigravity() {
 install_zcode() {
   [ -d "$HOME/.zcode/cli" ] || { say "zcode: not found, skipped" "zcode：未检测到，跳过"; return 0; }
   # Enabling our integration must not activate someone else's disabled hooks.
-  if [ -e "$ZCODE_CFG" ] && ! "$JQ" -e '
+  if [ -e "$ZCODE_CFG" ] && ! "$JQ" --arg bin "$BIN_DIR" -e "$ZCODE_BRIDGE_DEF"'
     (.hooks == null) or ((.hooks | type) == "object" and
-      (.hooks.enabled == true or ([.hooks.events // {} | .. | objects | select(has("command")) | .command | select(contains("pitwall-hook") | not)] | length == 0)))
+      (.hooks.enabled == true or ([.hooks.events // {} | .. | objects | select(has("command")) | select(zcode_bridge | not)] | length == 0)))
     ' "$ZCODE_CFG" >/dev/null 2>&1; then
     say "  ✗ zcode: disabled or malformed third-party hooks; review them in ZCode first" "  ✗ zcode：存在已关闭的其它 hooks 或格式损坏；请先在 ZCode 中审核，未修改配置"
     return 1
@@ -388,6 +430,8 @@ Install or remove Pitwall's event collection.
 安装或卸载 Pitwall 的事件采集。
 
   $name install   [claude-code] [codex] [cursor] [pi] [devin] [opencode] [qoder-cn] [zcode] [antigravity]   # no agents = all / 不带参数 = 全部
+  $name install-interactions qoder-cn    # 可选，同步审批与提问 / optional approvals and questions
+  $name uninstall-interactions qoder-cn
   $name uninstall [claude-code] [codex] [cursor] [pi] [devin] [opencode] [qoder-cn] [zcode] [antigravity]
 
 install copies the hook scripts and the event viewer to ~/.pitwall/bin/ and registers Pitwall's
@@ -437,22 +481,45 @@ agents=${*:-claude-code codex cursor pi devin opencode qoder-cn zcode antigravit
 
 case "$cmd" in
   auto-install-antigravity)
-    # The app has detected Antigravity desktop or CLI, even if it has never been opened.
-    [ "$agents" = antigravity ] || exit 2
-    [ ! -e "$PW_HOME/antigravity-hooks-uninstalled" ] || exit 0
-    mkdir -p "$BIN_DIR" "$PW_HOME/events"
-    install -C -S -m 755 "$here/bin/pitwall-approval" "$APPROVAL"
-    install -C -S -m 755 "$here/bin/pitwall-hook-antigravity" "$BIN_DIR/pitwall-hook-antigravity"
-    install_antigravity
+    # Older clients may still call discovery. It must never modify the user's files.
+    exit 0
+    ;;
+  install-interactions|uninstall-interactions)
+    [ "$agents" = qoder-cn ] || exit 2
+    a=qoder-cn
+    if [ "$cmd" = install-interactions ]; then
+      # QueryEnd and the other lifecycle handlers withdraw stale requests.
+      # Never add the bridge alone or silently grant consent to install monitoring.
+      if [ ! -f "$HOOK" ] || [ -L "$HOOK" ] || [ ! -x "$HOOK" ] || [ ! -f "$QODER_CN_CFG" ] ||
+         ! "$JQ" -se --arg hook "$HOOK" --argjson events "$QODER_CN_EVENTS" '
+           length == 1 and (.[0].hooks as $hooks | all($events[];
+             . as $event | any($hooks[$event][]?;
+               .matcher == null and any(.hooks[]?;
+                 .type == "command" and .command == ($hook + " qoder-cn " + $event) and
+                 .timeout == 10 and .async == null))))' "$QODER_CN_CFG" >/dev/null 2>&1; then
+        say "  ✗ Install or repair Qoder CN monitoring before enabling interactions." "  ✗ 请先安装或修复 Qoder CN 基础监测，再启用审批与提问。"
+        exit 1
+      fi
+      install -C -S -m 755 "$here/bin/pitwall-approval" "$APPROVAL"
+      install_qoder_cn
+    else
+      uninstall_qoder_cn
+    fi
     prune_backups
     ;;
   install)
     mkdir -p "$BIN_DIR" "$PW_HOME/events"
-    install -m 755 "$here/bin/pitwall-hook" "$HOOK"
-    install -m 755 "$here/bin/pitwall-events" "$BIN_DIR/pitwall-events"
-    install -m 755 "$here/bin/pitwall-approval" "$APPROVAL"
-    install -m 755 "$here/bin/pitwall-hook-zcode" "$BIN_DIR/pitwall-hook-zcode"
-    install -m 755 "$here/bin/pitwall-hook-antigravity" "$BIN_DIR/pitwall-hook-antigravity"
+    install -C -S -m 755 "$here/bin/pitwall-events" "$BIN_DIR/pitwall-events"
+    case " $agents " in
+      *" claude-code "*|*" codex "*|*" cursor "*|*" devin "*|*" qoder-cn "*|*" zcode "*)
+        install -C -S -m 755 "$here/bin/pitwall-hook" "$HOOK" ;;
+    esac
+    case " $agents " in
+      *" claude-code "*|*" codex "*|*" devin "*|*" zcode "*|*" antigravity "*)
+        install -C -S -m 755 "$here/bin/pitwall-approval" "$APPROVAL" ;;
+    esac
+    case " $agents " in *" zcode "*) install -C -S -m 755 "$here/bin/pitwall-hook-zcode" "$BIN_DIR/pitwall-hook-zcode" ;; esac
+    case " $agents " in *" antigravity "*) install -C -S -m 755 "$here/bin/pitwall-hook-antigravity" "$BIN_DIR/pitwall-hook-antigravity" ;; esac
     for a in $agents; do run_agent install "$a"; done
     prune_backups
     [ -d "$BACKUP_DIR" ] && say "original configs backed up to $BACKUP_DIR" "原配置已备份到 $BACKUP_DIR"

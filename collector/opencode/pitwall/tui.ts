@@ -39,6 +39,7 @@ function snapshot(ctx: any, started: number) {
     tabs: [...new Set(tabs.map((tab: any) => tab?.sessionID).filter((id: unknown) => typeof id === "string")
       .map((id: string) => rootOf(ctx, id)))],
     supportsPin: !process.env.TMUX,
+    supportsFocusReply: true,
   }
 }
 
@@ -46,7 +47,20 @@ function takeRequest(file: string): string | undefined {
   const value = attempt(() => readFileSync(file, "utf8").trim())
   if (value === undefined) return undefined
   attempt(() => rmSync(file, { force: true }))
-  return SAFE.test(value) ? value : undefined
+  return value
+}
+
+type FocusRequest = { sessionID: string; token?: string; expiresAt?: number }
+
+function takeFocus(file: string, started: number): FocusRequest | undefined {
+  const value = takeRequest(file)
+  if (!value) return
+  if (SAFE.test(value)) return { sessionID: value } // 旧版 Pitwall 只写会话 ID。
+  const request = attempt(() => JSON.parse(value))
+  const now = Date.now()
+  if (request?.v === 1 && request.started === started && typeof request.token === "string" && SAFE.test(request.token)
+      && typeof request.sessionID === "string" && SAFE.test(request.sessionID)
+      && Number.isSafeInteger(request.expiresAt) && request.expiresAt > now && request.expiresAt <= now + 3000) return request
 }
 
 function focus(ctx: any, sessionID: string) {
@@ -63,23 +77,31 @@ export default {
     const focusFile = join(FOCUS, String(process.pid))
     const pinFile = join(PIN, String(process.pid))
     let written = ""
+    let pending: FocusRequest | undefined
     // A request left for an earlier process with this pid is not for this client.
     attempt(() => rmSync(focusFile, { force: true }))
     attempt(() => rmSync(pinFile, { force: true }))
     const tick = () => {
-      const sessionID = takeRequest(focusFile)
-      const pinRequest = takeRequest(pinFile)
-      if (sessionID) focus(ctx, sessionID)
+      const request = takeFocus(focusFile, started)
+      const pin = takeRequest(pinFile)
+      const pinRequest = pin && SAFE.test(pin) ? pin : undefined
+      if (request) {
+        pending = request.token ? request : undefined
+        focus(ctx, request.sessionID)
+      }
       const state = snapshot(ctx, started)
-      const text = JSON.stringify(state)
+      if (pending?.expiresAt && Date.now() >= pending.expiresAt) pending = undefined
+      // 焦点切换可能异步完成。只有客户端实际显示目标根会话时才确认。
+      const focusRequest = pending && state.current === pending.sessionID ? pending.token : undefined
+      const text = JSON.stringify({ ...state, focusRequest })
       // A pending focus request can change the route after the pin shortcut was pressed.
       const pinReply = pinRequest && state.supportsPin
-        ? (sessionID ? { cancelledPinRequest: pinRequest } : { pinRequest })
+        ? (request || (pending && !focusRequest) ? { cancelledPinRequest: pinRequest } : { pinRequest })
         : undefined
       if (!pinReply && text === written) return
       const saved = attempt(() => {
         mkdirSync(CLIENTS, { recursive: true })
-        const report = pinReply ? JSON.stringify({ ...state, ...pinReply }) : text
+        const report = pinReply ? JSON.stringify({ ...state, focusRequest, ...pinReply }) : text
         writeFileSync(`${clientFile}.tmp`, report)
         renameSync(`${clientFile}.tmp`, clientFile)
         return true

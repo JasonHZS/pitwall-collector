@@ -9,15 +9,15 @@ cleanup() { [ -z "$child" ] || kill "$child" 2>/dev/null || :; rm -rf "$tmp"; }
 trap cleanup EXIT
 mkdir -p "$HOME/.zcode/cli" "$PITWALL_HOME/approvals/requests" "$PITWALL_HOME/approvals/decisions"
 cfg="$HOME/.zcode/cli/config.json"
-printf '%s' '{"provider":"keep","hooks":{"enabled":true,"events":{"Stop":[{"hooks":[{"type":"command","command":"/usr/bin/true user"}]}]}}}' > "$cfg"
+printf '%s' '{"provider":"keep","hooks":{"enabled":true,"events":{"Stop":[{"hooks":[{"type":"command","command":"/usr/bin/true user-pitwall-hook"}]}]}}}' > "$cfg"
 sh "$root/install.sh" install zcode > /dev/null
-/usr/bin/jq -e '.provider=="keep" and .hooks.enabled==true and (.hooks.events.PermissionRequest[0].hooks[0] | .type=="process" and .timeoutMs==65000) and .hooks.events.Stop[0].hooks[0].command=="/usr/bin/true user"' "$cfg" >/dev/null
+/usr/bin/jq -e '.provider=="keep" and .hooks.enabled==true and (.hooks.events.PermissionRequest[0].hooks[0] | .type=="process" and .timeoutMs==65000) and .hooks.events.Stop[0].hooks[0].command=="/usr/bin/true user-pitwall-hook"' "$cfg" >/dev/null
 cp "$cfg" "$tmp/installed"
 sh "$root/install.sh" install zcode > /dev/null
 cmp "$cfg" "$tmp/installed"
 sh "$root/install.sh" uninstall zcode > /dev/null
 /usr/bin/jq -e '.hooks.events | keys==["Stop"]' "$cfg" >/dev/null
-printf '%s' '{"hooks":{"enabled":false,"events":{"Stop":[{"hooks":[{"type":"command","command":"/usr/bin/true user"}]}]}}}' > "$cfg"
+printf '%s' '{"hooks":{"enabled":false,"events":{"Stop":[{"hooks":[{"type":"command","command":"/usr/bin/true user-pitwall-hook"}]}]}}}' > "$cfg"
 cp "$cfg" "$tmp/disabled"
 if sh "$root/install.sh" install zcode >/dev/null 2>&1; then echo 'activated disabled third-party hooks' >&2; exit 1; fi
 cmp "$cfg" "$tmp/disabled"

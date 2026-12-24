@@ -7,9 +7,32 @@ trap 'rm -rf "$qoder_test_home"' EXIT
 export HOME="$qoder_test_home" PITWALL_HOME="$qoder_test_home/.pitwall"
 mkdir -p "$HOME/.qoder-cn"
 cfg="$HOME/.qoder-cn/settings.json"
+reject_interactions() {
+  cp "$cfg" "$HOME/unchanged"
+  if sh "$root/install.sh" install-interactions qoder-cn >/dev/null; then exit 1; fi
+  cmp "$cfg" "$HOME/unchanged"
+  test ! -e "$PITWALL_HOME/bin/pitwall-approval"
+}
+echo '{}' > "$cfg"
+reject_interactions
 printf '%s\n' '{"model":"keep-me","hooks":{"Stop":[{"hooks":[{"type":"command","command":"user-hook"}]}]}}' > "$cfg"
 sh "$root/install.sh" install qoder-cn >/dev/null
 /usr/bin/jq -e '[.. | objects | select((.command // "") | contains("pitwall-hook"))] | length == 12' "$cfg" >/dev/null
+test ! -e "$PITWALL_HOME/bin/pitwall-approval"
+cp "$cfg" "$HOME/base"
+for event in QueryEnd UserPromptSubmit SessionEnd; do
+  /usr/bin/jq --arg event "$event" 'del(.hooks[$event])' "$HOME/base" > "$cfg"
+  reject_interactions
+done
+cp "$HOME/base" "$cfg"
+chmod -x "$PITWALL_HOME/bin/pitwall-hook"
+reject_interactions
+chmod +x "$PITWALL_HOME/bin/pitwall-hook"
+sh "$root/install.sh" install qoder-cn >/dev/null
+cmp "$cfg" "$HOME/base"
+sh "$root/install.sh" install-interactions qoder-cn >/dev/null
+test -x "$PITWALL_HOME/bin/pitwall-approval"
+sh "$root/install.sh" install-interactions qoder-cn >/dev/null
 /usr/bin/jq -e '.model == "keep-me" and any(.hooks.Stop[].hooks[]; .command == "user-hook")
   and ([.. | objects | select((.command // "") | contains("pitwall-approval"))] | length == 2)
   and any(.hooks.PermissionRequest[].hooks[]; (.command | endswith("pitwall-approval qoder-cn")) and .timeout == 65 and .async == null)
@@ -36,8 +59,37 @@ for event in PostToolUseFailure PermissionDenied; do
 done
 /usr/bin/jq -se '.[-2:] | all(.tool_use_id == "answered" and .tool_name == "AskUserQuestion" and .error == null and .reason == null and .message == null)' "$spool" >/dev/null
 ! grep -q SECRET "$spool"
+sh "$root/install.sh" uninstall-interactions qoder-cn >/dev/null
+cmp "$cfg" "$HOME/base"
+sh "$root/install.sh" install-interactions qoder-cn >/dev/null
 sh "$root/install.sh" uninstall qoder-cn >/dev/null
 /usr/bin/jq -e '.model == "keep-me" and [.hooks.Stop[].hooks[].command] == ["user-hook"] and ([.. | objects | select((.command // "") | test("pitwall-hook|pitwall-approval"))] | length == 0)' "$cfg" >/dev/null
+# 用户自己的命令名即使包含 pitwall-hook，安装、修复和卸载也不能删除。
+printf '%s\n' '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo user-pitwall-hook"}]}]}}' > "$cfg"
+sh "$root/install.sh" install qoder-cn >/dev/null
+sh "$root/install.sh" uninstall qoder-cn >/dev/null
+/usr/bin/jq -e '[.hooks.Stop[].hooks[].command] == ["echo user-pitwall-hook"]' "$cfg" >/dev/null
+# An older install in a different PITWALL_HOME has both kinds of handlers.
+# Repair only monitoring, then migrate / remove interactions independently.
+old="$HOME/legacy"
+PITWALL_HOME="$old" sh "$root/install.sh" install qoder-cn >/dev/null
+PITWALL_HOME="$old" sh "$root/install.sh" install-interactions qoder-cn >/dev/null
+cp "$cfg" "$HOME/legacy-config"
+sh "$root/install.sh" install qoder-cn >/dev/null
+/usr/bin/jq -e --arg old "$old" --arg bin "$PITWALL_HOME/bin" '
+  [.. | objects | .command? // empty] as $c |
+  ($c | length == 15) and ([$c[] | select(startswith($bin + "/pitwall-hook "))] | length == 12)
+  and ([$c[] | select(. == ($old + "/bin/pitwall-approval qoder-cn"))] | length == 2)' "$cfg" >/dev/null
+sh "$root/install.sh" install-interactions qoder-cn >/dev/null
+/usr/bin/jq -e --arg bin "$PITWALL_HOME/bin" '
+  [.. | objects | .command? // empty] as $c |
+  ($c | length == 15) and ([$c[] | select(. == ($bin + "/pitwall-approval qoder-cn"))] | length == 2)' "$cfg" >/dev/null
+cp "$HOME/legacy-config" "$cfg"
+sh "$root/install.sh" uninstall-interactions qoder-cn >/dev/null
+/usr/bin/jq -e '[.. | objects | .command? // empty] | length == 13 and all(contains("pitwall-approval") | not)' "$cfg" >/dev/null
+cp "$HOME/legacy-config" "$cfg"
+sh "$root/install.sh" uninstall qoder-cn >/dev/null
+/usr/bin/jq -e '[.. | objects | .command? // empty] == ["echo user-pitwall-hook"]' "$cfg" >/dev/null
 printf '{ broken' > "$cfg"
 if sh "$root/install.sh" install qoder-cn >/dev/null 2>&1; then exit 1; fi
 [ "$(cat "$cfg")" = '{ broken' ]
